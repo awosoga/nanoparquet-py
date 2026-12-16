@@ -67,9 +67,12 @@ public:
       buf->start += mini_blocks_per_block; buf->len -= mini_blocks_per_block;
       for (auto i = 0; todo > 0 && i < mini_blocks_per_block; i++) {
         // start of a miniblock
-        int8_t bw = bit_widths[i];
+        uint8_t bw = bit_widths[i];
+        if (bw > sizeof(T) * 8) {
+          throw runtime_error("Invalid bit width while DBP decoding");
+        }
         uint64_t mb_vals = values_per_mini_block > todo ? todo : values_per_mini_block;
-        uint64_t mb_full_len = bw * values_per_mini_block / 8;
+        uint64_t mb_full_len = (uint64_t) bw * values_per_mini_block / 8;
         uint64_t mb_len = bw * mb_vals / 8 + ((bw * mb_vals) % 8 > 0);
         if (buf->len < mb_len) {
           throw runtime_error("End of buffer while DBP decoding");
@@ -87,7 +90,9 @@ public:
         }
         // we always need to add the full length here, because for
         // DELTA_LENGTH_BYTE_ARRAY encoded pages that's how much padding
-        // we have before the string data.
+        // we have before the string data. The last miniblock might not be
+        // padded at the end of the buffer.
+        if (mb_full_len > buf->len) mb_full_len = buf->len;
         buf->start += mb_full_len; buf->len -= mb_full_len;
         todo -= mb_vals;
       }

@@ -76,6 +76,9 @@ public:
 		if (mz_ret != miniz::MZ_OK && mz_ret != miniz::MZ_STREAM_END) {
 			FormatException("Failed to decompress GZIP block", mz_ret);
 		}
+		if (stream.total_out != out_size) {
+			FormatException("Failed to decompress GZIP block: unexpected uncompressed size");
+		}
 	}
 	size_t MaxCompressedLength(size_t input_size) {
 		return miniz::mz_compressBound(input_size) + GZIP_HEADER_MINSIZE + GZIP_FOOTER_SIZE;

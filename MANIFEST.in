@@ -1,0 +1,10 @@
+# For the Python source package
+graft src
+prune src/thrift/async
+prune src/thrift/qt
+prune src/thrift/server
+graft python/nanoparquet
+graft python/tests
+include python/CHANGELOG.md
+global-exclude *.o *.so *.gcno *.gcda __pycache__ *.pyc
+exclude src/Makevars

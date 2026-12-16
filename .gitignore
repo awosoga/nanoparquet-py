@@ -9,3 +9,10 @@
 /src/Makevars
 /.cache
 /revdep
+/build
+/dist
+/python/*.egg-info
+/python/nanoparquet/*.so
+__pycache__
+.pytest_cache
+.venv

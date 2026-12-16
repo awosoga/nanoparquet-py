@@ -16,3 +16,11 @@
 ^\.cache$
 ^CLAUDE\.md$
 ^revdep$
+^python$
+^pyproject\.toml$
+^setup\.py$
+^MANIFEST\.in$
+^build$
+^dist$
+^\.venv$
+^\.pytest_cache$

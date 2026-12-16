@@ -13,10 +13,11 @@ public:
   /// bit_width is the width of each value (before encoding).
   RleBpDecoder(const uint8_t *buffer, uint32_t buffer_len,
                uint32_t bit_width)
-      : buffer(buffer), bit_width_(bit_width), current_value_(0),
+      : buffer(buffer), buffer_end(buffer + buffer_len),
+        bit_width_(bit_width), current_value_(0),
         repeat_count_(0), literal_count_(0) {
 
-    if (bit_width >= 64) {
+    if (bit_width >= 32) {
       throw runtime_error("Decode bit width too large");
     }
     byte_encoded_len = ((bit_width_ + 7) / 8);
@@ -171,6 +172,7 @@ public:
 
 private:
   const uint8_t *buffer;
+  const uint8_t *buffer_end;
 
   ByteBuffer unpack_buf;
 
@@ -183,12 +185,15 @@ private:
   uint32_t max_val;
 
   // this is slow but whatever, calls are rare
-  static uint8_t VarintDecode(const uint8_t *source,
+  static uint8_t VarintDecode(const uint8_t *source, const uint8_t *end,
                               uint32_t *result_out) {
     uint32_t result = 0;
     uint8_t shift = 0;
     uint8_t len = 0;
     while (true) {
+      if (source >= end) {
+        throw runtime_error("End of buffer while RLE decoding");
+      }
       auto byte = *source++;
       len++;
       result |= (byte & 127) << shift;
@@ -210,16 +215,16 @@ private:
     // The int is encoded as a vlq-encoded value.
     uint32_t indicator_value;
 
-    // TODO check in varint decode if we have enough buffer left
-    buffer += VarintDecode(buffer, &indicator_value);
-
-    // TODO check a bunch of lengths here against the standard
+    buffer += VarintDecode(buffer, buffer_end, &indicator_value);
 
     // lsb indicates if it is a literal run or repeated run
     bool is_literal = indicator_value & 1;
     if (is_literal) {
       literal_count_ = (indicator_value >> 1) * 8;
     } else {
+      if (buffer_end - buffer < byte_encoded_len) {
+        throw runtime_error("End of buffer while RLE decoding");
+      }
       repeat_count_ = indicator_value >> 1;
       // (ARROW-4018) this is not big-endian compatible, lol
       current_value_ = 0;
@@ -232,7 +237,6 @@ private:
             "Payload value bigger than allowed. Corrupted file?");
       }
     }
-    // TODO complain if we run out of buffer
     return true;
   }
 
@@ -241,7 +245,14 @@ private:
 
   template <typename T>
   uint32_t BitUnpack(T *dest, uint32_t count) {
-    assert(bit_width_ < 32);
+    if (bit_width_ == 0) {
+      std::fill(dest, dest + count, static_cast<T>(0));
+      return count;
+    }
+    uint64_t num_bits = (uint64_t) bit_width_ * count;
+    if ((uint64_t) (buffer_end - buffer) < (num_bits + 7) / 8) {
+      throw runtime_error("End of buffer while RLE decoding");
+    }
 
     int8_t bitpack_pos = 0;
     auto source = buffer;
@@ -258,7 +269,7 @@ private:
       dest[i] = val;
     }
 
-    buffer += bit_width_ * count / 8;
+    buffer += num_bits / 8;
     return count;
   }
 };

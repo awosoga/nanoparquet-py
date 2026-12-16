@@ -291,3 +291,32 @@ test_that("page_from > page_until does not crash (issue #147)", {
   write_parquet(d, tmp)
   expect_equal(as.data.frame(read_parquet(tmp)), d)
 })
+
+test_that("RLE encoded logicals in data page v2", {
+  tmp <- withr::local_tempfile(fileext = ".parquet")
+  d <- data.frame(x = rep(c(TRUE, FALSE), each = 500))
+  dna <- d
+  dna$x[c(3, 700)] <- NA
+  for (df in list(d, dna)) {
+    for (cmp in c("uncompressed", "snappy")) {
+      write_parquet(
+        df,
+        tmp,
+        compression = cmp,
+        encoding = "RLE",
+        options = parquet_options(write_data_page_version = 2)
+      )
+      expect_equal(as.data.frame(read_parquet(tmp)), df)
+    }
+  }
+})
+
+test_that("error if the file cannot be opened for writing", {
+  tmp <- withr::local_tempfile()
+  for (cmp in c("uncompressed", "snappy")) {
+    expect_error(
+      write_parquet(mtcars, file.path(tmp, "x.parquet"), compression = cmp),
+      "Cannot open file for writing"
+    )
+  }
+})
