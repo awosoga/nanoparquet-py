@@ -36,6 +36,8 @@ public:
   bool has_dictionary;
   uint32_t max_rep_level;
   uint32_t max_def_level;
+  // set when the dictionary page is read
+  uint32_t dict_len = 0;
 };
 
 struct StringSet {
@@ -178,6 +180,10 @@ protected:
   void check_meta_data();
 
   void read_column_chunk_int(ColumnChunk &cc);
+  parquet::ColumnChunk &get_leaf_chunk(uint32_t row_group, uint32_t column);
+  void check_plain_size(const parquet::SchemaElement &sel,
+                        uint32_t num_values, int32_t len);
+  void check_data_page(DataPage &dp, int32_t num_values);
 
   void read_dict_page(
     ColumnChunk &cc,
@@ -192,7 +198,7 @@ protected:
   uint32_t read_data_page_internal(DataPage &dp, uint8_t *buf, int32_t len);
   void update_data_page_size(DataPage &dp, uint8_t *buf, int32_t len);
 
-  void read_data_page_rle(DataPage &dp, uint8_t *buf);
+  void read_data_page_rle(DataPage &dp, uint8_t *buf, int32_t len);
   template <class T> void read_data_page_bss(DataPage &dp, uint8_t *buf,
                                              int32_t len,
                                              uint32_t elt_size = sizeof(T));

@@ -40,6 +40,16 @@ static void thrift_unpack(const uint8_t *buf, uint32_t *len,
   *len = *len - bytes_left;
 }
 
+// Everything in the file is untrusted, so sizes and counts that come from it
+// must be checked before they are used to access memory.
+static void check_file(bool ok, const char *what, const string &filename) {
+  if (!ok) {
+    throw std::runtime_error(
+      string("Invalid Parquet file '") + filename + "': " + what
+    );
+  }
+}
+
 ParquetReader::ParquetReader(std::string filename, bool readwrite)
   : file_type_(FILE_ON_DISK), filename_(filename) {
   // set number of threads here, assuming each thread needs k buffers
@@ -89,6 +99,13 @@ void ParquetReader::init_file_on_disk(bool readwrite) {
   pfile.seekg(-8, ios_base::end);
   pfile.read(buf.ptr, 4);
   footer_len = *(uint32_t *)buf.ptr;
+  // leading magic bytes, footer, footer length, trailing magic bytes
+  if (footer_len < 0 || (int64_t) footer_len + 12 > (int64_t) file_size) {
+    std::stringstream ss;
+    ss << "Invalid footer length, invalid Parquet file at '" << filename_
+       << "' @ " << __FILE__ << ":" << __LINE__ + 1;
+    throw runtime_error(ss.str());
+  }
   if (footer_len == 0) {
     std::stringstream ss;
     ss << "Footer length is zero, invalid Parquet file at '" << filename_
@@ -129,6 +146,12 @@ void ParquetReader::init_file_on_disk(bool readwrite) {
     }
 
     parquet::SchemaElement sel = file_meta_data_.schema[i];
+    check_file(
+      !sel.__isset.num_children ||
+        (sel.num_children >= 0 &&
+         (size_t) sel.num_children < file_meta_data_.schema.size()),
+      "invalid number of children in schema", filename_
+    );
 
     max_repetition_level[i] = max_repetition_level[parent_column[i]];
     max_definition_level[i] = max_definition_level[parent_column[i]];
@@ -173,6 +196,19 @@ void ParquetReader::check_meta_data() {
        << filename_ << "' @ " << __FILE__ << ":" << __LINE__ + 1;
     throw runtime_error(ss.str());
   }
+
+  int64_t total_rows = 0;
+  for (auto &rg : file_meta_data_.row_groups) {
+    check_file(
+      rg.num_rows >= 0 && rg.num_rows <= file_meta_data_.num_rows - total_rows,
+      "row group sizes do not match the number of rows", filename_
+    );
+    total_rows += rg.num_rows;
+  }
+  check_file(
+    total_rows == file_meta_data_.num_rows,
+    "row group sizes do not match the number of rows", filename_
+  );
 
   // Nesting is not supported, except for nested 3-layer LIST columns
   // LIST columns must have three layers
@@ -223,6 +259,19 @@ void ParquetReader::check_meta_data() {
   }
 }
 
+// RowGroup.columns only contain the leaf columns
+parquet::ColumnChunk &ParquetReader::get_leaf_chunk(uint32_t row_group,
+                                                    uint32_t column) {
+  vector<parquet::RowGroup> &rgs = file_meta_data_.row_groups;
+  check_file(row_group < rgs.size(), "row group does not exist", filename_);
+  int leaf = leaf_cols[column];
+  check_file(
+    leaf >= 0 && (size_t) leaf < rgs[row_group].columns.size(),
+    "missing column chunk", filename_
+  );
+  return rgs[row_group].columns[leaf];
+}
+
 void ParquetReader::read_row_group(uint32_t row_group) {
   if (!has_file_meta_data_) {
     throw runtime_error("Cannot read column, metadata is not known");
@@ -237,8 +286,7 @@ void ParquetReader::read_row_group(uint32_t row_group) {
       throw runtime_error("Invalid Parquet file, column type is not set (read_row_group)");
     }
     vector<parquet::RowGroup> &rgs = file_meta_data_.row_groups;
-    // RowGroup.columns only contain the leaf columns
-    parquet::ColumnChunk pcc = rgs[row_group].columns[leaf_cols[col]];
+    parquet::ColumnChunk pcc = get_leaf_chunk(row_group, col);
     ColumnChunk cc(
       pcc,
       sel,
@@ -265,8 +313,7 @@ void ParquetReader::read_column_chunk(uint32_t row_group, uint32_t column) {
     throw runtime_error("Invalid Parquet file, column type is not set (read_column_chunk)");
   }
   vector<parquet::RowGroup> &rgs = file_meta_data_.row_groups;
-    // RowGroup.columns only contain the leaf columns
-  parquet::ColumnChunk pcc = rgs[row_group].columns[leaf_cols[column]];
+  parquet::ColumnChunk pcc = get_leaf_chunk(row_group, column);
   ColumnChunk cc(
     pcc,
     sel,
@@ -294,8 +341,7 @@ void ParquetReader::read_column(uint32_t column) {
   vector<parquet::RowGroup> &rgs = file_meta_data_.row_groups;
 
   for (uint32_t rgi = 0; rgi < rgs.size(); rgi++) {
-    // RowGroup.columns only contain the leaf columns
-    parquet::ColumnChunk pcc = rgs[rgi].columns[leaf_cols[column]];
+    parquet::ColumnChunk pcc = get_leaf_chunk(rgi, column);
     ColumnChunk cc(
       pcc,
       sel,
@@ -309,6 +355,20 @@ void ParquetReader::read_column(uint32_t column) {
   }
 }
 
+// A page header is small, so it is fine to cap this for huge column chunks
+static uint32_t max_header_size(const uint8_t *ptr, const uint8_t *end) {
+  return (uint32_t) std::min((int64_t) (end - ptr), (int64_t) INT32_MAX);
+}
+
+static void check_page_size(const PageHeader &ph, const uint8_t *ptr,
+                            const uint8_t *end, const string &filename) {
+  check_file(
+    ph.compressed_page_size >= 0 && ph.uncompressed_page_size >= 0 &&
+      ph.compressed_page_size <= end - ptr,
+    "invalid page size", filename
+  );
+}
+
 void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   parquet::ColumnMetaData cmd = cc.cc.meta_data;
   int64_t dictionary_page_offset =
@@ -317,6 +377,19 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   int64_t chunk_start =
     cc.has_dictionary ? dictionary_page_offset : data_page_offset;
 
+  check_file(
+    cmd.total_compressed_size >= 0 && chunk_start >= 0 &&
+      chunk_start <= (int64_t) file_size &&
+      cmd.total_compressed_size <= (int64_t) file_size - chunk_start,
+    "column chunk is outside of the file", filename_
+  );
+  // For non-repeated columns the callbacks allocate memory for the rows
+  check_file(
+    cc.num_rows >= 0 && cmd.num_values >= 0 &&
+      (cc.max_rep_level > 0 || cmd.num_values == cc.num_rows),
+    "number of values does not match the number of rows", filename_
+  );
+
   // read in the whole chunk
   BufferGuard tmp_buf_g = bufman_cc->claim();
   ByteBuffer &tmp_buf = tmp_buf_g.buf;
@@ -324,6 +397,7 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   if (cmd.total_compressed_size > 0) {
     pfile.seekg(chunk_start, ios_base::beg);
     pfile.read(tmp_buf.ptr, cmd.total_compressed_size);
+    check_file(!pfile.fail(), "cannot read column chunk", filename_);
   }
   uint8_t *ptr = (uint8_t*) tmp_buf.ptr;
   uint8_t *end = ptr + cmd.total_compressed_size;
@@ -337,7 +411,7 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   // pages. :((
   if (!cc.has_dictionary && ptr < end) {
     PageHeader dph;
-    uint32_t ph_size = cmd.total_compressed_size;
+    uint32_t ph_size = max_header_size(ptr, end);
     thrift_unpack(ptr, &ph_size, &dph, filename_);
     if (dph.type == parquet::PageType::DICTIONARY_PAGE) {
       cc.has_dictionary = true;
@@ -350,9 +424,10 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   // dictionary page, if any
   if (cc.has_dictionary) {
     PageHeader dph;
-    uint32_t ph_size = cmd.total_compressed_size;
+    uint32_t ph_size = max_header_size(ptr, end);
     thrift_unpack(ptr, &ph_size, &dph, filename_);
     ptr += ph_size;
+    check_page_size(dph, ptr, end, filename_);
     read_dict_page(cc, dph, ptr, dph.compressed_page_size);
     ptr += dph.compressed_page_size;
   }
@@ -362,9 +437,10 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
   uint32_t page = 0;
   while (ptr < end) {
     PageHeader ph;
-    uint32_t ph_size = end - ptr;
+    uint32_t ph_size = max_header_size(ptr, end);
     thrift_unpack((const uint8_t *) ptr, &ph_size, &ph, filename_);
     ptr += ph_size;
+    check_page_size(ph, ptr, end, filename_);
     switch (ph.type) {
     case PageType::DATA_PAGE:
     case PageType::DATA_PAGE_V2: {
@@ -383,6 +459,10 @@ void ParquetReader::read_column_chunk_int(ColumnChunk &cc) {
     }
     ptr += ph.compressed_page_size;
   }
+  check_file(
+    from == (uint64_t) cmd.num_values,
+    "column chunk has fewer values than expected", filename_
+  );
 }
 
 static CompressionCodec::type get_compression(nanoparquet::ColumnChunk &cc,
@@ -406,8 +486,8 @@ void extract_snappy(uint8_t* buf, int32_t len, ByteBuffer &bb,
       len - skip,
       &dec_size
     );
-    if (dec_size + skip != unc_len) break;
     if (!ok) break;
+    if (dec_size + skip != unc_len) break;
 
     bb.resize(dec_size + skip);
     if (skip > 0) {
@@ -480,6 +560,11 @@ ParquetReader::extract_page(ColumnChunk &cc,
     return std::make_tuple(buf, len);
   }
 
+  check_file(
+    skip >= 0 && skip <= len && skip <= ph.uncompressed_page_size,
+    "invalid page size", filename_
+  );
+
   switch(codec) {
   case CompressionCodec::SNAPPY:
     extract_snappy(buf, len, outbuf, ph.uncompressed_page_size, skip);
@@ -500,6 +585,40 @@ ParquetReader::extract_page(ColumnChunk &cc,
   return std::make_tuple((uint8_t*) outbuf.ptr, ph.uncompressed_page_size);
 }
 
+// Check that `len` bytes are enough for `num_values` PLAIN encoded values.
+// For BYTE_ARRAY this only checks the space for the lengths, the strings
+// are checked when they are scanned.
+void ParquetReader::check_plain_size(const parquet::SchemaElement &sel,
+                                     uint32_t num_values, int32_t len) {
+  uint64_t need = 0;
+  switch (sel.type) {
+  case Type::BOOLEAN:
+    need = ((uint64_t) num_values + 7) / 8;
+    break;
+  case Type::INT32:
+  case Type::FLOAT:
+  case Type::BYTE_ARRAY:
+    need = (uint64_t) num_values * 4;
+    break;
+  case Type::INT64:
+  case Type::DOUBLE:
+    need = (uint64_t) num_values * 8;
+    break;
+  case Type::INT96:
+    need = (uint64_t) num_values * 12;
+    break;
+  case Type::FIXED_LEN_BYTE_ARRAY:
+    check_file(sel.type_length > 0, "invalid type length", filename_);
+    need = (uint64_t) num_values * sel.type_length;
+    break;
+  default:
+    break;
+  }
+  check_file(
+    len >= 0 && need <= (uint64_t) len, "page is too short", filename_
+  );
+}
+
 void ParquetReader::read_dict_page(
   ColumnChunk &cc,
   parquet::PageHeader &ph,
@@ -518,7 +637,13 @@ void ParquetReader::read_dict_page(
   BufferGuard bg = bufman_pg->claim();
   tie(buf, len) = extract_page(cc, ph, buf, len, bg.buf, 0);
 
+  check_file(
+    ph.dictionary_page_header.num_values >= 0,
+    "invalid number of dictionary values", filename_
+  );
   uint32_t num_values = ph.dictionary_page_header.num_values;
+  check_plain_size(cc.sel, num_values, len);
+  cc.dict_len = num_values;
 
   switch (cc.sel.type) {
   case Type::INT32: {
@@ -552,13 +677,13 @@ void ParquetReader::read_dict_page(
     break;
   }
   case Type::BYTE_ARRAY: {
-    DictPage dict(cc, ph, num_values, ph.uncompressed_page_size);
+    DictPage dict(cc, ph, num_values, len);
     alloc_dict_page(dict);
     scan_byte_array_plain(dict.strs, buf);
     break;
   }
   case Type::FIXED_LEN_BYTE_ARRAY: {
-    DictPage dict(cc, ph, num_values, ph.uncompressed_page_size);
+    DictPage dict(cc, ph, num_values, len);
     alloc_dict_page(dict);
     scan_fixed_len_byte_array_plain(dict.strs, buf, cc.sel.type_length);
     break;
@@ -577,9 +702,13 @@ uint32_t ParquetReader::read_data_page(DataPage &dp, uint8_t *buf, int32_t len) 
     return read_data_page_v1(dp, buf, len);
   } else if (dp.ph.type == PageType::DATA_PAGE_V2) {
     // Data page v2 does not compress the repetition and definition levels
-    int32_t skip =
-      dp.ph.data_page_header_v2.definition_levels_byte_length +
-      dp.ph.data_page_header_v2.repetition_levels_byte_length;
+    int32_t def_len = dp.ph.data_page_header_v2.definition_levels_byte_length;
+    int32_t rep_len = dp.ph.data_page_header_v2.repetition_levels_byte_length;
+    check_file(
+      def_len >= 0 && rep_len >= 0 && (int64_t) def_len + rep_len <= len,
+      "invalid level sizes in data page", filename_
+    );
+    int32_t skip = def_len + rep_len;
     tie(buf, len) = extract_page(dp.cc, dp.ph, buf, len, bg.buf, skip);
     return read_data_page_v2(dp, buf, len);
   } else {
@@ -588,7 +717,7 @@ uint32_t ParquetReader::read_data_page(DataPage &dp, uint8_t *buf, int32_t len) 
 }
 
 void ParquetReader::update_data_page_size(DataPage &dp, uint8_t *buf, int32_t len) {
-  if (dp.encoding != Encoding::DELTA_BYTE_ARRAY) {
+  if (dp.encoding != Encoding::DELTA_BYTE_ARRAY || dp.num_present == 0) {
     dp.strs.total_len = len;
     return;
   }
@@ -596,15 +725,30 @@ void ParquetReader::update_data_page_size(DataPage &dp, uint8_t *buf, int32_t le
   dp.suflen.resize(dp.num_present);
   struct buffer prebuf = { buf, (uint32_t) len };
   DbpDecoder<int32_t, uint32_t> predec(&prebuf);
+  check_file(
+    predec.size() == dp.num_present, "wrong number of values in page", filename_
+  );
   uint8_t *sufpos = predec.decode(dp.prelen.data());
   struct buffer sufbuf = { sufpos, (uint32_t) (len - (sufpos - buf)) };
   DbpDecoder<int32_t, uint32_t> sufdec(&sufbuf);
+  check_file(
+    sufdec.size() == dp.num_present, "wrong number of values in page", filename_
+  );
   uint8_t *str = sufdec.decode(dp.suflen.data());
   dp.stroffset = str - buf;
-  uint32_t totlen = 0;
-  for (auto i = 0; i < dp.prelen.size(); i++) {
-    totlen += dp.prelen[i] + dp.suflen[i];
+  uint64_t totlen = 0, sufspace = len - dp.stroffset, prevlen = 0;
+  for (size_t i = 0; i < dp.prelen.size(); i++) {
+    // the prefix is copied from the previous string
+    check_file(
+      dp.prelen[i] >= 0 && (uint64_t) dp.prelen[i] <= prevlen &&
+        dp.suflen[i] >= 0 && (uint64_t) dp.suflen[i] <= sufspace,
+      "invalid string length", filename_
+    );
+    sufspace -= dp.suflen[i];
+    prevlen = (uint64_t) dp.prelen[i] + dp.suflen[i];
+    totlen += prevlen;
   }
+  check_file(totlen <= UINT32_MAX, "data page is too large", filename_);
   dp.strs.total_len = totlen;
 }
 
@@ -615,12 +759,58 @@ uint8_t get_bit_width(uint32_t v) {
   return n + 1;
 }
 
+// Checks that must happen before the callbacks allocate memory for the page
+void ParquetReader::check_data_page(DataPage &dp, int32_t num_values) {
+  check_file(
+    num_values >= 0 &&
+      dp.from + num_values <= dp.cc.cc.meta_data.num_values,
+    "column chunk has more values than expected", filename_
+  );
+  check_file(
+    dp.cc.has_dictionary ||
+      (dp.encoding != Encoding::RLE_DICTIONARY &&
+       dp.encoding != Encoding::PLAIN_DICTIONARY),
+    "missing dictionary page", filename_
+  );
+}
+
+// Size of the RLE encoded levels in a v1 data page
+static uint32_t read_levels_size(const uint8_t *buf, int32_t len,
+                                 const string &filename) {
+  uint32_t size = 0;
+  check_file(len >= 4, "page is too short", filename);
+  memcpy(&size, buf, sizeof(uint32_t));
+  check_file(
+    size <= (uint32_t) len - 4, "invalid level sizes in data page", filename
+  );
+  return size;
+}
+
+// Returns the number of present values. For multi-level definition (list
+// columns), GetBatchCount counts non-zero entries but we need entries ==
+// max_def_level only. For simple optional columns (max_def=1), non-zero ==
+// max_def_level so no correction needed.
+static uint32_t decode_def_levels(RleBpDecoder &dec, ByteBuffer &def_levels,
+                                  uint32_t num_values,
+                                  uint32_t max_def_level) {
+  uint8_t *dl = (uint8_t*) def_levels.ptr;
+  uint32_t num_present = dec.GetBatchCount<uint8_t>(dl, num_values);
+  if (max_def_level > 1) {
+    num_present = 0;
+    for (uint32_t i = 0; i < num_values; i++) {
+      if (dl[i] == (uint8_t) max_def_level) num_present++;
+    }
+  }
+  return num_present;
+}
+
 uint32_t ParquetReader::read_data_page_v1(DataPage &dp, uint8_t *buf, int32_t len) {
   if (!dp.ph.__isset.data_page_header) {
     throw runtime_error("Invalid page, data page header not set");
   }
-  dp.set_num_values(dp.ph.data_page_header.num_values);
   dp.encoding = dp.ph.data_page_header.encoding;
+  check_data_page(dp, dp.ph.data_page_header.num_values);
+  dp.set_num_values(dp.ph.data_page_header.num_values);
 
   uint8_t *tmp_buf = nullptr;
   uint32_t tmp_len = 0;
@@ -636,7 +826,7 @@ uint32_t ParquetReader::read_data_page_v1(DataPage &dp, uint8_t *buf, int32_t le
       throw runtime_error("Unknown repetition level encoding");
     }
     tmp_buf = buf;
-    memcpy(&tmp_len, tmp_buf, sizeof(uint32_t));
+    tmp_len = read_levels_size(buf, len, filename_);
     tmp_buf += sizeof(uint32_t);
     buf += sizeof(uint32_t);
     len -= sizeof(uint32_t);
@@ -656,7 +846,7 @@ uint32_t ParquetReader::read_data_page_v1(DataPage &dp, uint8_t *buf, int32_t le
       throw runtime_error("Unknown definition level encoding");
     }
     tmp_buf = buf;
-    memcpy(&tmp_len, tmp_buf, sizeof(uint32_t));
+    tmp_len = read_levels_size(buf, len, filename_);
     tmp_buf += sizeof(uint32_t);
     buf += sizeof(uint32_t);
     len -= sizeof(uint32_t);
@@ -665,21 +855,9 @@ uint32_t ParquetReader::read_data_page_v1(DataPage &dp, uint8_t *buf, int32_t le
     def_levels.resize(dp.num_values);
     uint8_t bw = get_bit_width(dp.cc.max_def_level);
     RleBpDecoder dec((const uint8_t *)tmp_buf, tmp_len, bw);
-    uint32_t num_present = dec.GetBatchCount<uint8_t>(
-      (uint8_t*) def_levels.ptr,
-      dp.num_values
+    dp.set_num_present(
+      decode_def_levels(dec, def_levels, dp.num_values, dp.cc.max_def_level)
     );
-    // For multi-level definition (list columns), GetBatchCount counts non-zero
-    // entries but we need entries == max_def_level only. For simple optional
-    // columns (max_def=1), non-zero == max_def_level so no correction needed.
-    if (dp.cc.max_def_level > 1) {
-      num_present = 0;
-      uint8_t *dl = (uint8_t*) def_levels.ptr;
-      for (uint32_t i = 0; i < dp.num_values; i++) {
-        if (dl[i] == (uint8_t) dp.cc.max_def_level) num_present++;
-      }
-    }
-    dp.set_num_present(num_present);
   }
   update_data_page_size(dp, buf, len);
   alloc_data_page(dp);
@@ -704,8 +882,9 @@ uint32_t ParquetReader::read_data_page_v2(DataPage &dp, uint8_t *buf, int32_t le
   if (!dp.ph.__isset.data_page_header_v2) {
     throw runtime_error("Invalid page, data page v2 header not set");
   }
-  dp.set_num_values(dp.ph.data_page_header_v2.num_values);
   dp.encoding = dp.ph.data_page_header_v2.encoding;
+  check_data_page(dp, dp.ph.data_page_header_v2.num_values);
+  dp.set_num_values(dp.ph.data_page_header_v2.num_values);
 
   uint8_t *tmp_buf = nullptr;
   uint32_t tmp_len = 0;
@@ -740,17 +919,17 @@ uint32_t ParquetReader::read_data_page_v2(DataPage &dp, uint8_t *buf, int32_t le
     tmp_len = dp.ph.data_page_header_v2.definition_levels_byte_length;
     buf += tmp_len;
     len -= tmp_len;
-    uint32_t num_present = dp.num_values - dp.ph.data_page_header_v2.num_nulls;
-    dp.set_num_present(num_present);
-    update_data_page_size(dp, buf, len);
-    alloc_data_page(dp);
+    // Count the present values, instead of trusting num_nulls in the header
+    def_levels.resize(dp.num_values);
     uint8_t bw = get_bit_width(dp.cc.max_def_level);
     RleBpDecoder dec((const uint8_t *)tmp_buf, tmp_len, bw);
+    dp.set_num_present(
+      decode_def_levels(dec, def_levels, dp.num_values, dp.cc.max_def_level)
+    );
+    update_data_page_size(dp, buf, len);
+    alloc_data_page(dp);
     if (dp.present) {
-      dec.GetBatch<uint8_t>(dp.present, dp.num_values);
-    } else {
-      def_levels.resize(dp.num_values);
-      dec.GetBatch<uint8_t>((uint8_t*) def_levels.ptr, dp.num_values);
+      memcpy(dp.present, def_levels.ptr, dp.num_values);
     }
   } else {
     update_data_page_size(dp, buf, len);
@@ -769,6 +948,13 @@ uint32_t ParquetReader::read_data_page_v2(DataPage &dp, uint8_t *buf, int32_t le
 }
 
 uint32_t ParquetReader::read_data_page_internal(DataPage &dp, uint8_t *buf, int32_t len) {
+  if (dp.num_present == 0) {
+    return dp.num_values;
+  }
+  if (dp.encoding == Encoding::PLAIN ||
+      dp.encoding == Encoding::BYTE_STREAM_SPLIT) {
+    check_plain_size(dp.cc.sel, dp.num_present, len);
+  }
   switch (dp.cc.sel.type) {
   case Type::BOOLEAN:
     read_data_page_boolean(dp, buf, len);
@@ -802,8 +988,9 @@ uint32_t ParquetReader::read_data_page_internal(DataPage &dp, uint8_t *buf, int3
   return dp.num_values;
 }
 
-void ParquetReader::read_data_page_rle(DataPage &dp, uint8_t *buf) {
-  uint32_t buflen = dp.ph.compressed_page_size;
+void ParquetReader::read_data_page_rle(DataPage &dp, uint8_t *buf, int32_t len) {
+  check_file(len >= 1, "page is too short", filename_);
+  uint32_t buflen = len;
   int bw = *((uint8_t *) buf);
   buf += 1; buflen -= 1;
   if (bw == 0) {
@@ -813,6 +1000,12 @@ void ParquetReader::read_data_page_rle(DataPage &dp, uint8_t *buf) {
     // TODO: missing values
     dec.GetBatch<uint32_t>((uint32_t*) dp.data, dp.num_present);
   }
+  const uint32_t *idx = (const uint32_t*) dp.data;
+  uint32_t max_idx = 0;
+  for (uint32_t i = 0; i < dp.num_present; i++) {
+    max_idx = std::max(max_idx, idx[i]);
+  }
+  check_file(max_idx < dp.cc.dict_len, "invalid dictionary index", filename_);
 }
 
 template <class T> void ParquetReader::read_data_page_bss(
@@ -837,6 +1030,7 @@ void ParquetReader::read_data_page_boolean(DataPage &dp, uint8_t *buf, int32_t l
   }
   case Encoding::RLE: {
     // skip length, we know how many values we want. bit width is 1
+    check_file(len >= 4, "page is too short", filename_);
     RleBpDecoder dec(buf + 4, len - 4, 1);
     dec.GetBatch<uint32_t>((uint32_t*) dp.data, dp.num_present);
     break;
@@ -859,12 +1053,15 @@ void ParquetReader::read_data_page_int32(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY: {
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   }
   case Encoding::DELTA_BINARY_PACKED: {
     struct buffer dbpbuf = { (uint8_t*) buf, (uint32_t) len };
     DbpDecoder<int32_t, uint32_t> dec(&dbpbuf);
+    check_file(
+      dec.size() == dp.num_present, "wrong number of values in page", filename_
+    );
     dec.decode((int32_t*) dp.data);
     break;
   }
@@ -890,12 +1087,15 @@ void ParquetReader::read_data_page_int64(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY: {
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   }
   case Encoding::DELTA_BINARY_PACKED: {
     struct buffer dbpbuf = { (uint8_t*) buf, (uint32_t) len };
     DbpDecoder<int64_t, uint64_t> dec(&dbpbuf);
+    check_file(
+      dec.size() == dp.num_present, "wrong number of values in page", filename_
+    );
     dec.decode((int64_t*) dp.data);
     break;
   }
@@ -921,7 +1121,7 @@ void ParquetReader::read_data_page_int96(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY: {
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   }
   // TODO: rest
@@ -943,7 +1143,7 @@ void ParquetReader::read_data_page_float(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY:
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   case Encoding::BYTE_STREAM_SPLIT: {
     read_data_page_bss<float>(dp, buf, len);
@@ -967,7 +1167,7 @@ void ParquetReader::read_data_page_double(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY:
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   case Encoding::BYTE_STREAM_SPLIT: {
     read_data_page_bss<double>(dp, buf, len);
@@ -991,7 +1191,7 @@ void ParquetReader::read_data_page_byte_array(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY: {
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   }
   case Encoding::DELTA_LENGTH_BYTE_ARRAY: {
@@ -1020,7 +1220,7 @@ void ParquetReader::read_data_page_fixed_len_byte_array(
   }
   case Encoding::RLE_DICTIONARY:
   case Encoding::PLAIN_DICTIONARY: {
-    read_data_page_rle(dp, buf);
+    read_data_page_rle(dp, buf, len);
     break;
   }
   case Encoding::DELTA_BYTE_ARRAY: {
@@ -1061,12 +1261,17 @@ void ParquetReader::scan_byte_array_plain(StringSet &strs, uint8_t *buf) {
   if (strs.len == 0) return;
   uint8_t *start = buf;
   memcpy((void*) strs.buf, buf, strs.total_len);
-  // TODO: check for overflow
+  uint8_t *end = start + strs.total_len;
   for (uint32_t i = 0; i < strs.len; i++) {
+    check_file(end - buf >= 4, "page is too short", filename_);
     // we need to do this byte-wise to avoid a misaligned uint32_t address
     // strs.lengths[i] = *((uint32_t*) buf);
     memcpy(strs.lengths + i, buf, 4);
     buf += 4;
+    check_file(
+      strs.lengths[i] <= (uint64_t) (end - buf), "invalid string length",
+      filename_
+    );
     strs.offsets[i] = buf - start;
     buf += strs.lengths[i];
   }
@@ -1076,12 +1281,19 @@ void ParquetReader::scan_byte_array_delta_length(StringSet &strs, uint8_t *buf) 
   struct buffer dlbbuf = { buf, (uint32_t) strs.total_len };
   DbpDecoder<int32_t, uint32_t> dec(&dlbbuf);
   uint32_t num_present = dec.size();
+  check_file(
+    num_present == strs.len, "wrong number of values in page", filename_
+  );
   uint8_t *str = dec.decode((int32_t*) strs.lengths);
   uint32_t strlen = strs.total_len - (str - buf);
   memcpy(strs.buf, str, strlen);
-  if (num_present > 0) strs.offsets[0] = 0;
-  for (uint32_t i = 1; i < num_present; i++) {
-    strs.offsets[i] = strs.offsets[i - 1] + strs.lengths[i - 1];
+  uint32_t offset = 0;
+  for (uint32_t i = 0; i < num_present; i++) {
+    check_file(
+      strs.lengths[i] <= strlen - offset, "invalid string length", filename_
+    );
+    strs.offsets[i] = offset;
+    offset += strs.lengths[i];
   }
 }
 
