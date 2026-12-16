@@ -1,0 +1,36 @@
+# The Python package. The R package is configured in DESCRIPTION.
+[build-system]
+requires = ["setuptools>=77", "pybind11>=2.13"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nanoparquet-py"
+version = "0.1.0"
+description = "Read and write Parquet files, without dependencies"
+readme = "python/README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["python/LICENSE", "inst/COPYRIGHTS"]
+keywords = ["parquet", "dataframe"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/awosoga/nanoparquet-py"
+
+[dependency-groups]
+test = ["pytest", "numpy", "pandas", "polars", "pyarrow", "duckdb"]
+
+[tool.setuptools]
+packages = ["nanoparquet"]
+package-dir = { "" = "python" }
+
+[tool.setuptools.package-data]
+nanoparquet = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
