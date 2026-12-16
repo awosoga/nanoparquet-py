@@ -1230,6 +1230,9 @@ void ParquetOutFile::write_data_page(uint32_t idx, uint32_t group,
     // 3. write buf_com to file
     ph.__set_uncompressed_page_size(rle_size);
     ph.__set_compressed_page_size(rle_size);
+    if (data_page_version == 2) {
+      ph.__set_data_page_header_v2(dph2);
+    }
     write_page_header(idx, ph);
     pfile.write((const char*) buf_com.ptr, rle_size);
     cmd->__set_total_uncompressed_size(
@@ -1263,6 +1266,9 @@ void ParquetOutFile::write_data_page(uint32_t idx, uint32_t group,
     // 4. write buf_unc to file
     ph.__set_uncompressed_page_size(rle_size);
     ph.__set_compressed_page_size(crle_size);
+    if (data_page_version == 2) {
+      ph.__set_data_page_header_v2(dph2);
+    }
     write_page_header(idx, ph);
     pfile.write((const char*) buf_unc.ptr, crle_size);
     cmd->__set_total_uncompressed_size(
@@ -1285,20 +1291,24 @@ void ParquetOutFile::write_data_page(uint32_t idx, uint32_t group,
     uint32_t rep_section = 0;
     if (max_repetition_level > 0) {
       rep_rle_size = rle_encode(buf_rep, page_num_values, buf_rep_rle, 1, false);
-      rep_section = rep_rle_size + 4;  // always 4-byte prefix in these cases
+      rep_section = rep_rle_size + (data_page_version == 1 ? 4 : 0);
     }
     uint32_t rle_size = rle_encode(
       buf_unc,
       page_num_values,
       buf_com,
-      def_bit_width, // bit_width
-      false,         // add_bit_width
-      true,          // add_size
-      rep_section    // skip
+      def_bit_width,          // bit_width
+      false,                  // add_bit_width
+      data_page_version == 1, // add_size
+      rep_section             // skip
     );
     if (max_repetition_level > 0) {
-      memcpy(buf_com.ptr, &rep_rle_size, 4);
-      memcpy(buf_com.ptr + 4, buf_rep_rle.ptr, rep_rle_size);
+      if (data_page_version == 1) {
+        memcpy(buf_com.ptr, &rep_rle_size, 4);
+        memcpy(buf_com.ptr + 4, buf_rep_rle.ptr, rep_rle_size);
+      } else {
+        memcpy(buf_com.ptr, buf_rep_rle.ptr, rep_rle_size);
+      }
     }
 
     // 3. write logicals into buf_unc
@@ -1351,20 +1361,24 @@ void ParquetOutFile::write_data_page(uint32_t idx, uint32_t group,
     uint32_t rep_section = 0;
     if (max_repetition_level > 0) {
       rep_rle_size = rle_encode(buf_rep, page_num_values, buf_rep_rle, 1, false);
-      rep_section = rep_rle_size + 4;
+      rep_section = rep_rle_size + (data_page_version == 1 ? 4 : 0);
     }
     uint32_t rle_size = rle_encode(
       buf_unc,
       page_num_values,
       buf_com,
-      def_bit_width, // bit_width
-      false,         // add_bit_width
-      true,          // add_size
-      rep_section    // skip
+      def_bit_width,          // bit_width
+      false,                  // add_bit_width
+      data_page_version == 1, // add_size
+      rep_section             // skip
     );
     if (max_repetition_level > 0) {
-      memcpy(buf_com.ptr, &rep_rle_size, 4);
-      memcpy(buf_com.ptr + 4, buf_rep_rle.ptr, rep_rle_size);
+      if (data_page_version == 1) {
+        memcpy(buf_com.ptr, &rep_rle_size, 4);
+        memcpy(buf_com.ptr + 4, buf_rep_rle.ptr, rep_rle_size);
+      } else {
+        memcpy(buf_com.ptr, buf_rep_rle.ptr, rep_rle_size);
+      }
     }
 
     // 3. write logicals into buf_unc
@@ -1385,8 +1399,9 @@ void ParquetOutFile::write_data_page(uint32_t idx, uint32_t group,
       rle_size     // skip
     );
 
-    // 5. compress buf_com to buf_unc
-    size_t crle2_size = compress(cmd->codec, buf_com, rle2_size, buf_unc);
+    // 5. compress buf_com to buf_unc (V2: skip past rep+def levels)
+    uint32_t skip = data_page_version == 1 ? 0 : rle_size;
+    size_t crle2_size = compress(cmd->codec, buf_com, rle2_size, buf_unc, skip);
 
     // 6. write buf_unc to file
     ph.__set_uncompressed_page_size(rle2_size);
