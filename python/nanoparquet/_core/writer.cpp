@@ -1,4 +1,6 @@
 #include "core.h"
+#include "int128.h"
+#include "lib/native-path.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -13,8 +15,6 @@ using parquet::Type;
 using std::string;
 using std::string_view;
 using std::vector;
-
-typedef __int128 int128;
 
 // ------------------------------------------------------------------------
 // Conversion to Parquet's physical types. This is done before opening the
@@ -72,7 +72,7 @@ struct Leaf {
 
 static int128 power_of_10(int n) {
   int128 res = 1;
-  while (n-- > 0) res *= 10;
+  while (n-- > 0) res = res * 10;
   return res;
 }
 
@@ -132,7 +132,7 @@ static int unit_digits(const parquet::TimeUnit &unit) {
 }
 
 static int128 floor_div(int128 a, int128 b) {
-  return a / b - (a % b < 0);
+  return a / b - (a % b < 0 ? 1 : 0);
 }
 
 static int128 rescale(int128 v, int from, int to) {
@@ -158,36 +158,32 @@ static void put_int(Leaf &leaf, int128 v, int128 min, int128 max) {
 static int128 decimal_at(const Column &col, int64_t i, int precision,
                          int scale, const parquet::SchemaElement &sel) {
   int128 v;
+  int add = 0;                         // number of digits to add
   const char c = col.format[0];
   if (c == 'f' || c == 'g') {
     double d = float_at(col, i) * std::pow(10.0, scale);
     if (!(std::fabs(d) < 1e38)) bad_value("decimal");
-    v = (int128) std::round(d);
+    v = int128_from_double(std::round(d));
   } else if (c == 'd') {
     int from = std::stoi(col.format.substr(col.format.find(',') + 1));
     v = int_at(col, i);
     if (scale >= from) {
-      int128 mul = power_of_10(scale - from);
-      int128 res;
-      if (__builtin_mul_overflow(v, mul, &res)) bad_value("decimal");
-      v = res;
+      add = scale - from;
     } else {
       int128 div = power_of_10(from - scale);
       if (v % div != 0) bad_value("decimal has too many fractional digits");
-      v /= div;
+      v = v / div;
     }
   } else if (strchr("cCsSiIlL", c)) {
-    int128 res;
-    if (__builtin_mul_overflow(int_at(col, i), power_of_10(scale), &res)) {
-      bad_value("decimal");
-    }
-    v = res;
+    v = int_at(col, i);
+    add = scale;
   } else {
     bad_type(col, sel);
   }
-  int128 limit = power_of_10(precision);
+  // This makes sure that the multiplication does not overflow
+  const int128 limit = power_of_10(precision - add);
   if (v <= -limit || v >= limit) bad_value("decimal");
-  return v;
+  return v == 0 ? v : v * power_of_10(add);
 }
 
 // Converts a single value of a column
@@ -348,12 +344,14 @@ public:
       if (!(std::fabs(d) < 1e30) || d != std::trunc(d)) {
         bad_value("number is not an integer");
       }
-      put_int(leaf, (int128) d, min, max);
+      put_int(leaf, int128_from_double(d), min, max);
       break;
     }
-    case INT_TO_FLOAT:
-      put_float((double) int_at(col, i));
+    case INT_TO_FLOAT: {
+      int128 v = int_at(col, i);       // it is at most 64 bits
+      put_float(v < 0 ? (double) (int64_t) v : (double) (uint64_t) v);
       break;
+    }
     case FLOAT:
       put_float(float_at(col, i));
       break;
@@ -1089,7 +1087,7 @@ string write_table(const std::optional<string> &path,
 
 static std::fstream open_at_end(const string &path) {
   std::fstream file(
-    path, std::ios::in | std::ios::out | std::ios::binary | std::ios::ate
+    native_path(path), std::ios::in | std::ios::out | std::ios::binary | std::ios::ate
   );
   if (file.fail()) {
     throw std::runtime_error("Cannot open file for writing at '" + path + "'");

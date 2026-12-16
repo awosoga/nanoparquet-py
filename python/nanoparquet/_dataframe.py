@@ -5,7 +5,7 @@ import decimal
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from itertools import chain
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import _native
 
@@ -65,7 +65,12 @@ def _timezone(name: str) -> dt.tzinfo:
         hours, minutes = int(name[1:3]), int(name[-2:])
         offset = dt.timedelta(hours=hours, minutes=minutes)
         return dt.timezone(-offset if name[0] == "-" else offset)
-    return ZoneInfo(name)
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError as e:
+        raise ZoneInfoNotFoundError(
+            f"time zone {name!r} not found, you might need to `pip install tzdata`"
+        ) from e
 
 
 def to_python(col: _native.NativeColumn) -> list:

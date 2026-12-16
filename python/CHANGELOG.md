@@ -9,3 +9,4 @@ First version, with the features of version 0.5.2 of the
 * `read_parquet_info()`, `read_parquet_schema()`, `read_parquet_metadata()`,
   `edit_parquet_metadata()`.
 * `parquet_schema()`, `infer_parquet_schema()`, `parquet_options()`.
+* Supports macOS and Linux. Windows support (64 bit) is being tested.

@@ -144,7 +144,8 @@ def test_decimals_are_exact():
 def test_errors(tmp_path):
     with pytest.raises(FileNotFoundError):
         nano.read_parquet(tmp_path / "nope.parquet")
-    with pytest.raises(IsADirectoryError):
+    # the latter is on Windows
+    with pytest.raises((IsADirectoryError, PermissionError)):
         nano.read_parquet(tmp_path)
     for content in (b"", b"PAR1", b"PAR1PAR1", b"not a parquet file"):
         path = tmp_path / "bad.parquet"

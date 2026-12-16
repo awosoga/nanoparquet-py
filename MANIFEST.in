@@ -3,7 +3,6 @@ graft src
 prune src/thrift/async
 prune src/thrift/qt
 prune src/thrift/server
-prune src/thrift/windows
 graft python/nanoparquet
 graft python/tests
 include python/CHANGELOG.md

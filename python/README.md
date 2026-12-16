@@ -9,13 +9,17 @@ same C++ code.
 
 ## Installation
 
-You need Python 3.11 or later, and a C++17 compiler (GCC or Clang):
+You need Python 3.11 or later, and a C++17 compiler: GCC, Clang, or on Windows
+the [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/):
 
 ```sh
 pip install git+https://github.com/awosoga/nanoparquet-py
 ```
 
-Windows is not supported yet.
+Windows support is new, and it is still being tested. Windows does not have time
+zone data, so if `to_list()` or `to_dict()` cannot find a time zone, then install
+the `tzdata` package. You do not need it for UTC, or for times without a time
+zone.
 
 ## Usage
 

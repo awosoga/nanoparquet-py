@@ -1,4 +1,5 @@
 import re
+import sys
 from pathlib import Path
 
 from pybind11.setup_helpers import ParallelCompile, Pybind11Extension
@@ -28,6 +29,19 @@ def shared_sources():
 
 core = Path("python/nanoparquet/_core")
 
+macros = []
+if sys.platform == "win32":
+    macros = [
+        # windows.h has macros for min() and max()
+        ("NOMINMAX", None),
+        ("WIN32_LEAN_AND_MEAN", None),
+        ("THRIFT_STATIC_DEFINE", None),
+        # same as in `configure`
+        ("__THRIFT_BYTE_ORDER", "1"),
+        ("__THRIFT_LITTLE_ENDIAN", "1"),
+        ("__THRIFT_BIG_ENDIAN", "2"),
+    ]
+
 setup(
     ext_modules=[
         Pybind11Extension(
@@ -43,6 +57,7 @@ setup(
                 p.as_posix()
                 for p in [*core.glob("*.h"), *Path("src/lib").glob("*.h")]
             ),
+            define_macros=macros,
             cxx_std=17,
         )
     ],

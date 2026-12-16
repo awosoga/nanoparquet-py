@@ -1,4 +1,5 @@
 #include "core.h"
+#include "int128.h"
 
 #include <algorithm>
 
@@ -161,7 +162,7 @@ static void int96_to_micros(const uint8_t *src, uint8_t *dst) {
   memcpy(&julian, src + 8, 4);
   // cannot overflow: at most 2^32 days
   int64_t days = (int64_t) julian - 2440588;
-  __int128 micros = (__int128) days * 86400000000LL + nanos / 1000;
+  int128 micros = (int128) days * 86400000000LL + nanos / 1000;
   if (micros > INT64_MAX || micros < INT64_MIN) {
     throw std::runtime_error("INT96 timestamp is out of range");
   }

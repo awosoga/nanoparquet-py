@@ -3,7 +3,7 @@ import io
 import itertools
 import uuid
 from decimal import Decimal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 from conftest import assert_same
@@ -133,7 +133,10 @@ def test_empty(tmp):
 
 
 def test_time_zones(tmp):
-    toronto = ZoneInfo("America/Toronto")
+    try:
+        toronto = ZoneInfo("America/Toronto")
+    except ZoneInfoNotFoundError:
+        pytest.skip("needs the tzdata package")
     data = {"t": [dt.datetime(2024, m, 1, 12, tzinfo=toronto) for m in (1, 7)]}
     nano.write_parquet(data, tmp)
     df = nano.read_parquet(tmp)
@@ -237,3 +240,73 @@ def test_compression_level(tmp):
             assert nano.read_parquet(tmp).to_dict() == data
             sizes.append(tmp.stat().st_size)
         assert sizes[0] > sizes[-1]
+
+
+def test_missing_time_zone(tmp):
+    # e.g. on Windows, without the tzdata package
+    col = nano._native.column_from_list("tsu:Mars/Olympus", [0])
+    df = nano.DataFrame._from_native([("t", col)], 1)
+    nano.write_parquet(df, tmp)
+    df = nano.read_parquet(tmp)
+    assert df["t"].type == "timestamp[us, Mars/Olympus]"
+    with pytest.raises(ZoneInfoNotFoundError, match="pip install tzdata"):
+        df["t"].to_list()
+
+
+def test_file_names(tmp_path):
+    path = tmp_path / "дані-数据-é.parquet"
+    nano.write_parquet({"x": [1]}, path)
+    nano.append_parquet({"x": [2]}, path)
+    nano.edit_parquet_metadata(path, {"a": "b"})
+    assert nano.read_parquet(path).to_dict() == {"x": [1, 2]}
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_decimal_limits(tmp):
+    big = Decimal(10**38 - 1)
+    negative = big.copy_negate()  # `-big` is rounded to 28 digits
+    nano.write_parquet({"x": [big, negative, Decimal(0)]}, tmp)
+    assert nano.read_parquet(tmp)["x"].to_list() == [big, negative, 0]
+
+    def write(values, precision, scale):
+        spec = {
+            "type": "DECIMAL",
+            "precision": precision,
+            "scale": scale,
+            "primitive_type": "BYTE_ARRAY",
+        }
+        nano.write_parquet({"x": values}, tmp, schema={"x": spec})
+        return nano.read_parquet(tmp)["x"].to_list()
+
+    # add and remove digits
+    x = Decimal(10**28 - 1)
+    assert write([x, -x, Decimal(0)], 38, 10) == [x, -x, 0]
+    assert write([Decimal("-1.50"), Decimal("12.30")], 3, 1) == [
+        Decimal("-1.5"),
+        Decimal("12.3"),
+    ]
+    assert write([2**63 - 1, -(2**63)], 38, 19) == [2**63 - 1, -(2**63)]
+    # doubles that need more than 64 bits
+    assert write([2.0**100, -(2.0**100), 2.0**64, -1.0], 38, 0) == [
+        2**100, -(2**100), 2**64, -1,
+    ]  # fmt: skip
+
+    for values, precision, scale in [
+        ([x + 1], 38, 10),
+        ([-x - 1], 38, 10),
+        ([10**18], 38, 20),
+        ([-(10**18)], 38, 20),
+        ([1e38], 38, 0),
+        ([Decimal(1)], 38, 38),
+        ([Decimal("-1.55")], 3, 1),
+    ]:
+        with pytest.raises(nano.ParquetError, match="out of range"):
+            write(values, precision, scale)
+
+
+def test_large_numbers_to_double(tmp):
+    ints = [2**63 - 1, -(2**63), 2**53 + 1, 0]
+    nano.write_parquet({"x": ints}, tmp, schema={"x": "DOUBLE"})
+    assert nano.read_parquet(tmp)["x"].to_list() == [float(x) for x in ints]
+    nano.write_parquet({"x": [2**64 - 1]}, tmp, schema={"x": "DOUBLE"})
+    assert nano.read_parquet(tmp)["x"].to_list() == [float(2**64 - 1)]
