@@ -11,6 +11,7 @@
 #include "zstd.h"
 #include "nanoparquet.h"
 #include "RleBpEncoder.h"
+#include "native-path.h"
 
 using namespace std;
 
@@ -57,7 +58,7 @@ ParquetOutFile::ParquetOutFile(
     tproto(tproto_factory.getProtocol(mem_buffer)) {
 
   // open file
-  pfile_.open(filename, std::ios::binary);
+  pfile_.open(native_path(filename), std::ios::binary);
   if (pfile_.fail()) {
     throw runtime_error("Cannot open file for writing at '" + filename + "'");
   }

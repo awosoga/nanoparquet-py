@@ -5,6 +5,7 @@
 
 #include "ParquetReader.h"
 #include "bytebuffer.h"
+#include "native-path.h"
 #include "RleBpDecoder.h"
 #include "DbpDecoder.h"
 
@@ -64,7 +65,7 @@ void ParquetReader::init_file_on_disk(bool readwrite) {
   ByteBuffer buf;
   auto mode =
     readwrite ? std::ios_base::out | std::ios_base::in : std::ios_base::in;
-  pfile.open(filename_, std::ios::binary | mode);
+  pfile.open(native_path(filename_), std::ios::binary | mode);
   if (pfile.fail()) {
     std::stringstream ss;
     ss << "Can't open Parquet file at '" << filename_ << "' @ "
