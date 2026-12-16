@@ -58,6 +58,9 @@ ParquetOutFile::ParquetOutFile(
 
   // open file
   pfile_.open(filename, std::ios::binary);
+  if (pfile_.fail()) {
+    throw runtime_error("Cannot open file for writing at '" + filename + "'");
+  }
 
   // root schema element
   SchemaElement sch;
@@ -582,7 +585,14 @@ void ParquetOutFile::append() {
   }
   write_footer();
   pfile.write("PAR1", 4);
-  pfile_.close();
+  // Stream errors are sticky, so this catches all failed writes
+  pfile.flush();
+  if (pfile_.is_open()) {
+    pfile_.close();
+  }
+  if (pfile.fail()) {
+    throw runtime_error("Failed to write Parquet file, is the disk full?");
+  }
 }
 
 int64_t ParquetOutFile::write_columns(uint32_t group, int64_t from,

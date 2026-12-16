@@ -310,3 +310,13 @@ test_that("RLE encoded logicals in data page v2", {
     }
   }
 })
+
+test_that("error if the file cannot be opened for writing", {
+  tmp <- withr::local_tempfile()
+  for (cmp in c("uncompressed", "snappy")) {
+    expect_error(
+      write_parquet(mtcars, file.path(tmp, "x.parquet"), compression = cmp),
+      "Cannot open file for writing"
+    )
+  }
+})
