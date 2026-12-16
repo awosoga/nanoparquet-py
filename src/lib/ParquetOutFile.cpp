@@ -132,7 +132,10 @@ void ParquetOutFile::init_column_meta_data() {
 
     cmd.__set_encodings(encs);
     vector<string> paths;
-    paths.push_back(sel.name);
+    // full path to the leaf, for list columns this has three elements
+    for (auto &el : sex.elements) {
+      paths.push_back(el.name);
+    }
     cmd.__set_path_in_schema(paths);
     cmd.__set_codec(codec);
     // num_values set later

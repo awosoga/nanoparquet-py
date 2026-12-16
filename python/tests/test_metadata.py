@@ -31,7 +31,7 @@ def test_metadata():
     chunks = res["column_chunks"]
     assert len(chunks) == 11
     assert chunks["codec"][0] == "UNCOMPRESSED"
-    assert chunks["encodings"][0] == ["RLE", "PLAIN_DICTIONARY"] or chunks["encodings"][0]
+    assert "PLAIN_DICTIONARY" in chunks["encodings"][0]
     assert chunks["path_in_schema"][1] == ["bool_col"]
 
 
@@ -81,3 +81,9 @@ def test_options():
         nano.parquet_options(compression_level="high")
     with pytest.raises(TypeError):
         nano.parquet_options(nope=1)
+
+
+def test_path_in_schema(tmp):
+    nano.write_parquet({"x": [1], "l": [[1]]}, tmp)
+    chunks = nano.read_parquet_metadata(tmp)["column_chunks"]
+    assert chunks["path_in_schema"].to_list() == [["x"], ["l", "list", "element"]]
