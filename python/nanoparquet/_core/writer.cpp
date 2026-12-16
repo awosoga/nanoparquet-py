@@ -70,7 +70,7 @@ struct Leaf {
   );
 }
 
-static int128 pow10(int n) {
+static int128 power_of_10(int n) {
   int128 res = 1;
   while (n-- > 0) res *= 10;
   return res;
@@ -136,7 +136,7 @@ static int128 floor_div(int128 a, int128 b) {
 }
 
 static int128 rescale(int128 v, int from, int to) {
-  return to >= from ? v * pow10(to - from) : floor_div(v, pow10(from - to));
+  return to >= from ? v * power_of_10(to - from) : floor_div(v, power_of_10(from - to));
 }
 
 template <typename T> static void put(vector<uint8_t> &data, const T &value) {
@@ -167,25 +167,25 @@ static int128 decimal_at(const Column &col, int64_t i, int precision,
     int from = std::stoi(col.format.substr(col.format.find(',') + 1));
     v = int_at(col, i);
     if (scale >= from) {
-      int128 mul = pow10(scale - from);
+      int128 mul = power_of_10(scale - from);
       int128 res;
       if (__builtin_mul_overflow(v, mul, &res)) bad_value("decimal");
       v = res;
     } else {
-      int128 div = pow10(from - scale);
+      int128 div = power_of_10(from - scale);
       if (v % div != 0) bad_value("decimal has too many fractional digits");
       v /= div;
     }
   } else if (strchr("cCsSiIlL", c)) {
     int128 res;
-    if (__builtin_mul_overflow(int_at(col, i), pow10(scale), &res)) {
+    if (__builtin_mul_overflow(int_at(col, i), power_of_10(scale), &res)) {
       bad_value("decimal");
     }
     v = res;
   } else {
     bad_type(col, sel);
   }
-  int128 limit = pow10(precision);
+  int128 limit = power_of_10(precision);
   if (v <= -limit || v >= limit) bad_value("decimal");
   return v;
 }

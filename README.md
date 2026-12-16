@@ -9,6 +9,8 @@
 
 `nanoparquet` is a reader and writer for a common subset of Parquet files.
 
+This fork also has a Python package, see [its README](python/README.md).
+
 ## Features:
 
 * Read and write flat (i.e. non-nested) Parquet files.

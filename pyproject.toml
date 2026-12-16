@@ -10,7 +10,7 @@ description = "Read and write Parquet files, without dependencies"
 readme = "python/README.md"
 requires-python = ">=3.11"
 license = "MIT"
-license-files = ["python/LICENSE", "inst/COPYRIGHTS"]
+license-files = ["python/LICENSE", "inst/COPYRIGHTS", "src/*/LICENSE"]
 keywords = ["parquet", "dataframe"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -27,6 +27,7 @@ test = ["pytest", "numpy", "pandas", "polars", "pyarrow", "duckdb"]
 
 [tool.setuptools]
 packages = ["nanoparquet"]
+include-package-data = false
 package-dir = { "" = "python" }
 
 [tool.setuptools.package-data]
@@ -34,3 +35,12 @@ nanoparquet = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
+
+[tool.cibuildwheel]
+# needs 128 bit integers, so 64 bit platforms only
+archs = ["auto64"]
+test-requires = ["pytest"]
+test-command = "pytest {project}/python/tests"
+
+[tool.cibuildwheel.macos]
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }

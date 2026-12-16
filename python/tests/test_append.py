@@ -1,4 +1,6 @@
 import datetime as dt
+import subprocess
+import sys
 
 import pytest
 from conftest import DATA, assert_same
@@ -93,3 +95,31 @@ def test_naive_to_utc(tmp):
     nano.write_parquet({"t": [dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)]}, tmp)
     with pytest.raises(nano.ParquetError, match="no time zone"):
         nano.append_parquet({"t": [dt.datetime(2024, 1, 1)]}, tmp)
+
+
+@pytest.mark.parametrize("compression", ["uncompressed", "snappy"])
+def test_disk_full(tmp, compression):
+    # A limit on the file size gives the same kind of error as a full disk
+    pytest.importorskip("resource")
+    nano.write_parquet({"x": [0.5]}, tmp)
+    before = tmp.read_bytes()
+    code = f"""
+import resource, signal, random
+import nanoparquet as nano
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (100_000, 100_000))
+data = {{"x": [random.random() for _ in range(100_000)]}}
+for fun, path in (
+    (nano.append_parquet, {str(tmp)!r}),
+    (nano.write_parquet, {str(tmp) + ".new"!r}),
+):
+    try:
+        fun(data, path, compression={compression!r})
+    except (OSError, nano.ParquetError) as e:
+        print(type(e).__name__, e)
+    else:
+        raise SystemExit("no error")
+"""
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert tmp.read_bytes() == before
