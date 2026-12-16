@@ -413,12 +413,13 @@ void TableReader::alloc_data_page(nanoparquet::DataPage &dp) {
   } else {
     alloc_values(dp.strs, num_present, page, dp.data);
   }
+  // The base class needs a pointer, even if the page is empty
   if (dp.cc.max_def_level > 0) {
-    def_levels.resize(num_values);
+    def_levels.resize((size_t) num_values + 1);
     dp.present = def_levels.data();
   }
   if (dp.cc.max_rep_level > 0) {
-    rep_levels.resize(num_values);
+    rep_levels.resize((size_t) num_values + 1);
     dp.repeat = rep_levels.data();
   }
 }

@@ -196,7 +196,7 @@ def _infer_decimal(values):
 
 def _plain(x):
     # NumPy scalars
-    return x.item() if hasattr(x, "dtype") and hasattr(x, "item") else x
+    return x.item() if hasattr(x, "dtype") and getattr(x, "ndim", 1) == 0 else x
 
 
 def from_python(values) -> _native.NativeColumn:

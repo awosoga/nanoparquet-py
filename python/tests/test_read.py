@@ -151,3 +151,18 @@ def test_errors(tmp_path):
         path.write_bytes(content)
         with pytest.raises(nano.ParquetError):
             nano.read_parquet(path)
+
+
+@pytest.mark.parametrize("version", ["1.0", "2.0"])
+def test_empty_pages(tmp, version):
+    # PyArrow writes a data page with zero values
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    types = [pa.int64(), pa.string(), pa.bool_(), pa.list_(pa.int32()), pa.float16()]
+    table = pa.table({f"x{i}": pa.array([], type) for i, type in enumerate(types)})
+    with pq.ParquetWriter(tmp, table.schema, data_page_version=version) as writer:
+        writer.write_table(table)
+        writer.write_table(table, row_group_size=10)
+    df = nano.read_parquet(tmp)
+    assert df.shape == (0, 5)
+    assert df["x3"].type == "list[int32]"
