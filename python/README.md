@@ -16,10 +16,11 @@ the [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-bu
 pip install git+https://github.com/awosoga/nanoparquet-py
 ```
 
-Windows support is new, and it is still being tested. Windows does not have time
-zone data, so if `to_list()` or `to_dict()` cannot find a time zone, then install
-the `tzdata` package. You do not need it for UTC, or for times without a time
-zone.
+It works on macOS, Linux and Windows, on 64 bit systems.
+
+Windows does not have time zone data, so if `to_list()` or `to_dict()` cannot
+find a time zone, then install the `tzdata` package. You do not need it for UTC,
+or for times without a time zone.
 
 ## Usage
 
